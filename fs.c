@@ -141,9 +141,38 @@ int fs_read(uint32_t inum, uint32_t off, void *buf, uint32_t len)
  * ==================================================================== */
 uint32_t get_or_alloc_data_block(struct inode *ino, uint32_t n)
 {
-    /* TODO */
-    (void)ino; (void)n;
-    return 0;
+    uint32_t b;
+    uint32_t ptr[NDIRECT];
+
+    if (n < NDIRECT) {
+        if (ino->direct[n] == 0) {
+            b = block_alloc();
+            if (b == 0)                 //the disk is full, then failure
+                return 0;
+        }
+        return ino->direct[n];
+    }
+
+    n -= NDIRECT;
+    if (n >= NINDIRECT)         //It is too big
+        return 0;
+    
+    if (ino->indirect == 0) {
+        b = block_alloc();
+        if (b==0)
+            return 0;
+        ino->indirect = b;
+    }
+    disk_read_block(ino->indirect, ptr);
+
+    if(ptr[n] == 0) {
+        b = block_alloc();
+        if (b == 0)
+            return 0;
+        ptr[n] = b;
+        disk_write_block(ino->indirect, ptr);
+    }
+    return ptr[n];
 }
 
 /* ====================================================================
@@ -177,9 +206,48 @@ uint32_t get_or_alloc_data_block(struct inode *ino, uint32_t n)
  * ==================================================================== */
 int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
 {
-    /* TODO */
-    (void)inum; (void)off; (void)buf; (void)len;
-    return -1;
+    struct inode ino;
+
+    if (inum == 0 || inum >= sb.ninodes)
+        return -1;
+    inode_read(inum, &ino);
+    if (len == 0)
+        return 0;
+    if (off + len > MAX_FILE_SIZE)
+        return -1;
+
+    const uint8_t *src = buf;
+    uint8_t block[BLOCK_SIZE];
+    uint32_t done = 0;
+    
+    while (done < len) {
+        uint32_t pos   = off + done;          // byte of the file
+        uint32_t n     = pos / BLOCK_SIZE;    // which file block
+        uint32_t boff  = pos % BLOCK_SIZE;    // where inside the block
+        uint32_t chunk = min(BLOCK_SIZE - boff, len - done);
+        
+
+        uint32_t b = get_or_alloc_data_block(&ino, n);
+        if (b == 0)
+            break;
+        if (chunk == BLOCK_SIZE)
+            break;
+        if (chunk < BLOCK_SIZE)
+            disk_read_block(b, block);
+        mempcpy(block + boff, src + done, chunk);
+        disk_write_block(b, block);
+        done += chunk;
+    }
+
+    if (off + done > ino.size)
+        ino.size = off + done;
+    inode_write(inum, &ino);
+
+    if (done > 0) {
+        return done;
+    } else {
+        return -1;
+    }
 }
 
 /* ====================================================================
