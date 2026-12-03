@@ -142,7 +142,7 @@ int fs_read(uint32_t inum, uint32_t off, void *buf, uint32_t len)
 uint32_t get_or_alloc_data_block(struct inode *ino, uint32_t n)
 {
     uint32_t b;
-    uint32_t ptr[NDIRECT];
+    uint32_t ptr[NINDIRECT];
 
     if (n < NDIRECT) {
         if (ino->direct[n] == 0) {
@@ -224,8 +224,10 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
         uint32_t pos   = off + done;          // byte of the file
         uint32_t n     = pos / BLOCK_SIZE;    // which file block
         uint32_t boff  = pos % BLOCK_SIZE;    // where inside the block
-        uint32_t chunk = min(BLOCK_SIZE - boff, len - done);
-        
+        uint32_t chunk = BLOCK_SIZE - boff;
+
+        if (chunk > len - done)
+            chunk = len - done;
 
         uint32_t b = get_or_alloc_data_block(&ino, n);
         if (b == 0)
@@ -234,7 +236,7 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
             break;
         if (chunk < BLOCK_SIZE)
             disk_read_block(b, block);
-        mempcpy(block + boff, src + done, chunk);
+        memcpy(block + boff, src + done, chunk);
         disk_write_block(b, block);
         done += chunk;
     }
