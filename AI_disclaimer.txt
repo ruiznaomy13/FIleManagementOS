@@ -1,0 +1,4 @@
+    Since the guiding for the code was already given this time, it was easier to struct the functions and to understand. Therefore,
+no AI has been used to help construct the functions. It has been used to help us organize the code in a way that we could do a fair
+distribution in the most independent possible way (that is, both of us could implement the functions without having to wait for each
+other to finish the respective needed function). 
