@@ -281,9 +281,28 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
  * ==================================================================== */
 int fs_create(const char *name)
 {
-    /* TODO */
-    (void)name;
-    return -1;
+    if(name[0] == '\0' || strlen(name) >= NAME_LEN || dir_lookup(ROOT_INUM, name) != -1)
+        return -1;
+    
+    int free = 0;
+    int i;
+    for (i = 0; i < sb.ninodes; i++) {
+        if(ibitmap_get(i == 0))
+            free = 1;
+    }
+    if (free == 0)
+        return -1;
+    ibitmap_set(i, 1);
+
+    struct inode ino;
+    memset(&ino, 0, sizeof(ino));
+    ino.type = T_FILE;
+    ino.nlink = 1;
+    inode_write(i, &ino);
+
+    if (dir_add_entry(ROOT_INUM, name, i) != 0)
+        return -1;
+    return i;
 }
 
 /* ====================================================================
