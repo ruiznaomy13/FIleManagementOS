@@ -149,6 +149,7 @@ uint32_t get_or_alloc_data_block(struct inode *ino, uint32_t n)
             b = block_alloc();
             if (b == 0)                 //the disk is full, then failure
                 return 0;
+            ino->direct[n] = b;
         }
         return ino->direct[n];
     }
@@ -211,6 +212,8 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
     if (inum == 0 || inum >= sb.ninodes)
         return -1;
     inode_read(inum, &ino);
+    if (ino.type == T_FREE)
+        return -1;
     if (len == 0)
         return 0;
     if (off + len > MAX_FILE_SIZE)
@@ -231,8 +234,6 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
 
         uint32_t b = get_or_alloc_data_block(&ino, n);
         if (b == 0)
-            break;
-        if (chunk == BLOCK_SIZE)
             break;
         if (chunk < BLOCK_SIZE)
             disk_read_block(b, block);
@@ -288,7 +289,7 @@ int fs_create(const char *name)
     
     int free = 0;
     int i;
-    for (i = 0; i < sb.ninodes; i++) {
+    for (i = 0; i < (int)sb.ninodes; i++) {
         if(ibitmap_get(i == 0))
             free = 1;
     }
