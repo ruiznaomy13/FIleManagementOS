@@ -24,6 +24,8 @@
  *   block_alloc()              allocate the lowest free data block (zeroed)
  *   dir_add_entry(dir, name, i) add the entry (i, name) to directory dir
  */
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "fs.h"
@@ -56,8 +58,17 @@
 uint32_t get_data_block(const struct inode *ino, uint32_t n)
 {
     /* TODO */
-    (void)ino; (void)n;
-    return 0;
+    uint32_t ptr[NINDIRECT];
+
+    if (n < NDIRECT)
+	return (ino->direct[n]);
+    n -= NDIRECT;
+    if (n >= NINDIRECT)
+	return 0;
+    if (ino->indirect == 0)
+	return 0;
+    disk_read_block(ino->indirect, ptr);
+    return (ptr[n]);
 }
 
 /* ====================================================================
@@ -104,8 +115,45 @@ uint32_t get_data_block(const struct inode *ino, uint32_t n)
 int fs_read(uint32_t inum, uint32_t off, void *buf, uint32_t len)
 {
     /* TODO */
-    (void)inum; (void)off; (void)buf; (void)len;
-    return -1;
+    struct inode	ino;
+    uint8_t		block[BLOCK_SIZE];
+    uint32_t		done;
+    uint32_t		pos;
+    uint32_t		n;
+    uint32_t		boff;
+    uint32_t		chunk;
+    uint32_t		disk_blk;
+
+    if (inum == 0 || inum >= sb.ninodes)
+        return (-1);
+    inode_read(inum, &ino);
+    if (ino.type == T_FREE)
+        return (-1);
+    if (off >= ino.size)
+	return 0;
+    if (off + len > ino.size)
+	len = ino.size - off;
+
+    done = 0;
+    while (done < len)
+    {
+	pos = off + done;
+	n = pos / BLOCK_SIZE;
+	boff = pos % BLOCK_SIZE;
+	chunk = BLOCK_SIZE - boff;
+	if (len - done < chunk)
+	    chunk = len - done;
+	disk_blk = get_data_block(&ino, n);
+	if (disk_blk == 0)
+	    memset((uint8_t *)buf + done, 0, chunk);
+	else
+	{
+	   disk_read_block(disk_blk, block);
+	   memcpy((uint8_t *)buf + done, block + boff, chunk);
+	}
+	done += chunk;
+    }
+    return ((int)done);
 }
 
 /* ====================================================================
@@ -216,14 +264,13 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
         return -1;
     if (len == 0)
         return 0;
-    if (off + len > MAX_FILE_SIZE)
+    if (off > MAX_FILE_SIZE || len > MAX_FILE_SIZE - off)
         return -1;
 
-    const uint8_t *src = buf;
     uint8_t block[BLOCK_SIZE];
     uint32_t done = 0;
-    
-    while (done < len) {
+    while (done < len)
+    {
         uint32_t pos   = off + done;          // byte of the file
         uint32_t n     = pos / BLOCK_SIZE;    // which file block
         uint32_t boff  = pos % BLOCK_SIZE;    // where inside the block
@@ -232,25 +279,24 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
         if (chunk > len - done)
             chunk = len - done;
 
-        uint32_t b = get_or_alloc_data_block(&ino, n);
-        if (b == 0)
+        uint32_t d_block = get_or_alloc_data_block(&ino, n);
+        if (d_block == 0)
             break;
         if (chunk < BLOCK_SIZE)
-            disk_read_block(b, block);
-        memcpy(block + boff, src + done, chunk);
-        disk_write_block(b, block);
+            disk_read_block(d_block, block);
+        memcpy(block + boff, (uint8_t *)buf + done, chunk);
+        disk_write_block(d_block, block);
         done += chunk;
     }
+
+    if (done == 0)
+	return (-1);
 
     if (off + done > ino.size)
         ino.size = off + done;
     inode_write(inum, &ino);
 
-    if (done > 0) {
-        return done;
-    } else {
-        return -1;
-    }
+    return ((int)done);
 }
 
 /* ====================================================================
@@ -284,28 +330,27 @@ int fs_write(uint32_t inum, uint32_t off, const void *buf, uint32_t len)
  * ==================================================================== */
 int fs_create(const char *name)
 {
-    if(name[0] == '\0' || strlen(name) >= NAME_LEN || dir_lookup(ROOT_INUM, name) != -1)
-        return -1;
-    
-    int free = 0;
-    int i;
-    for (i = 0; i < (int)sb.ninodes; i++) {
-        if(ibitmap_get(i == 0))
-            free = 1;
-    }
-    if (free == 0)
-        return -1;
-    ibitmap_set(i, 1);
-
     struct inode ino;
-    memset(&ino, 0, sizeof(ino));
-    ino.type = T_FILE;
-    ino.nlink = 1;
-    inode_write(i, &ino);
 
-    if (dir_add_entry(ROOT_INUM, name, i) != 0)
-        return -1;
-    return i;
+    if (dir_lookup(ROOT_INUM, name))
+	return (-1);
+
+    for (uint32_t i=2; i < sb.ninodes; i++)
+    {
+	if (ibitmap_get(i) == 0)
+	{
+	    ibitmap_set(i, 1);
+	    memset(&ino, 0, sizeof(ino));
+	    ino.type = T_FILE;
+	    ino.nlink = 1;
+	    inode_write(i, &ino);
+	    if (dir_add_entry(ROOT_INUM, name, i) < 0)
+		return -1;
+	    return ((int)i);
+	}
+    }
+
+    return -1;
 }
 
 /* ====================================================================
@@ -343,9 +388,28 @@ int fs_create(const char *name)
  * ==================================================================== */
 int fs_open(const char *path)
 {
-    /* GIVEN: root directory only.  Replace it (Step 6). */
-    if (*path == '/') path++;
-    if (*path == '\0') return ROOT_INUM;
-    if (strchr(path, '/') != NULL) return -1;   /* not supported (yet!) */
-    return dir_lookup(ROOT_INUM, path);
+    int		inum;
+    size_t	len;
+    char	comp[NAME_LEN];
+
+    inum = ROOT_INUM;
+    while (*path != '\0')
+    {
+	while (*path == '/')
+	    path++;
+	if (*path == '\0')
+	    break;
+	len = strcspn(path, "/");
+	if (len >= NAME_LEN)
+	    return (-1);
+	memcpy(comp, path, len);
+	comp[len] = '\0';
+	inum = dir_lookup(inum, comp);
+	if (inum < 0)
+	    return (-1);
+	path += len;
+    }
+
+    return (inum);
 }
+
